@@ -19,14 +19,17 @@ app = Flask(__name__)
 HTTP_TIMEOUT = 10  # seconds — applies to Telegram calls
 
 BOT_TOKEN        = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+GOOGLE_KEY       = os.environ.get("GEMINI_API_KEY", "")
+
+# Chat IDs are no longer required here — each EA sends its own chat_id in the
+# request (InpChatId), so multiple EAs can share this one server/port and
+# still land in their own Telegram chats. These env vars are kept only as a
+# fallback default for callers that omit chat_id (e.g. manual curl testing).
 CHAT_ID          = os.environ.get("TELEGRAM_CHAT_ID", "")
 CHAT_ID_TESTING  = os.environ.get("TELEGRAM_CHAT_ID_TESTING", "")
-GOOGLE_KEY       = os.environ.get("GEMINI_API_KEY", "")
 
 _missing = [name for name, val in (
     ("TELEGRAM_BOT_TOKEN", BOT_TOKEN),
-    ("TELEGRAM_CHAT_ID", CHAT_ID),
-    ("TELEGRAM_CHAT_ID_TESTING", CHAT_ID_TESTING),
     ("GEMINI_API_KEY", GOOGLE_KEY),
 ) if not val]
 if _missing:
@@ -66,10 +69,18 @@ def _send_telegram(chat_id, message):
 
 # Send to private chat for prompt debugging
 def send_telegram_private_bot(message):
+    if not CHAT_ID_TESTING:
+        return False  # no debug sink configured — silently skip
     return _send_telegram(CHAT_ID_TESTING, message)
 
-def send_telegram(message):
-    return _send_telegram(CHAT_ID, message)
+def send_telegram(message, chat_id=None):
+    """chat_id lets the caller (EA) target its own chat; falls back to
+    TELEGRAM_CHAT_ID env var when omitted."""
+    target = chat_id or CHAT_ID
+    if not target:
+        logger.warning("send_telegram: no chat_id supplied and no TELEGRAM_CHAT_ID fallback set")
+        return False
+    return _send_telegram(target, message)
 
 def call_gemini_with_retry(prompt, max_retries=3):
     """Call Gemini with exponential backoff on 429 rate limit / transient 5xx errors."""
@@ -118,6 +129,7 @@ def analyze():
         return jsonify({"status": "error", "message": "invalid or missing JSON body"}), 200
 
     # ── Top-level fields ──
+    chat_id    = data.get("chat_id",    "")   # per-EA Telegram destination
     signal     = data.get("signal",     "")
     price      = data.get("price",      "")
     time       = data.get("time",       "")
@@ -318,12 +330,12 @@ def analyze():
         send_telegram_private_bot(prompt)
         analysis = call_gemini_with_retry(prompt)
         full_msg = f"🤖 AI 分析 ({signal}) {time}\n\n{analysis}"
-        send_telegram(full_msg)
+        send_telegram(full_msg, chat_id)
         return jsonify({"status": "ok"})
     except Exception as e:
         error_msg = f"⚠️ AI 分析失败 ({signal}) — {str(e)}"
         logger.exception("[ANALYZE] failed for signal=%s", signal)
-        send_telegram(error_msg)  # best-effort; _send_telegram never raises
+        send_telegram(error_msg, chat_id)  # best-effort; _send_telegram never raises
         return jsonify({"status": "error", "message": str(e)}), 200  # return 200 so EA doesn't log HTTP error
 
 
@@ -521,6 +533,7 @@ def _format_news_for_ea(events: list[dict]) -> list[dict]:
 # ════════════════════════════════════════════════════════════════════
 #  /news  endpoint
 #  GET  ?send_telegram=1   → also push to Telegram group
+#  GET  ?chat_id=<id>      → push to this chat instead of TELEGRAM_CHAT_ID
 #  GET  (plain)            → just return JSON (for EA)
 # ════════════════════════════════════════════════════════════════════
 @app.route("/news", methods=["GET"])
@@ -532,7 +545,7 @@ def news():
         # ── Optional: push today's summary to Telegram ──
         if request.args.get("send_telegram", "0") == "1":
             msg = _format_news_for_telegram(events)
-            send_telegram(msg)  # best-effort; _send_telegram never raises
+            send_telegram(msg, request.args.get("chat_id"))  # best-effort; _send_telegram never raises
 
         fetched_at = (
             datetime.fromtimestamp(_news_cache["fetched_at"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

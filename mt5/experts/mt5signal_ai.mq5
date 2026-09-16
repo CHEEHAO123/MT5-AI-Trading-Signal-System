@@ -459,6 +459,7 @@ bool SendToExtForAI(
         + "]";
 
     string body = "{"
+        + "\"chat_id\":\""        + InpChatId                         + "\","
         + "\"symbol\":\"XAUUSD\","
         + "\"timeframe\":\"M5\","
         + "\"time\":\""           + timeStr                           + "\","
@@ -716,7 +717,8 @@ bool FetchAndSendNews()
     }
 
     // ?send_telegram=1  tells Flask to also push the summary to Telegram
-    string url = InpServerBaseUrl + "news?send_telegram=1";
+    // &chat_id=...      routes that push to this EA's own Telegram chat
+    string url = InpServerBaseUrl + "news?send_telegram=1&chat_id=" + InpChatId;
 
     char   post[];
     char   result[];
