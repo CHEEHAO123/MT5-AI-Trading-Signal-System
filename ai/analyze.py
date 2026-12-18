@@ -154,6 +154,7 @@ def analyze():
     # ── M15 indicators ──
     m15            = data.get("m15") or {}
     m15_ma20       = m15.get("ma20",      "")
+    m15_ma50       = m15.get("ma50",      "")
     m15_macd_main  = m15.get("macd_main", "")
     m15_macd_sig   = m15.get("macd_sig",  "")
     m15_macd_bull  = m15.get("macd_bull", False)
@@ -235,6 +236,7 @@ def analyze():
     - Parabolic SAR for reversal timing in M5
     - MA20 for trend direction in M5
     - MACD for momentum confirmation in M5
+    - M15 MA20/MA50 trend filter (signal only fires when price and MA20 are on the trend side of MA50)
 
     Rules:
       1. Do not blindly follow indicators.
@@ -288,6 +290,7 @@ def analyze():
 
     M15 Indicators:
     - MA20          : {m15_ma20}
+    - MA50          : {m15_ma50}
     - MACD Main     : {m15_macd_main}
     - MACD Sig      : {m15_macd_sig}
     - MACD Dir      : {m15_macd_dir}
