@@ -4,7 +4,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, Chee Hao"
 #property version   "3.00"
-#property description "XAUUSD M5 signal EA: SAR flip + MA20 trend, confirmed by M15 Stochastic(8,3,3); alerts to Telegram with an AI (Gemini) second opinion."
+#property description "XAUUSD M5 signal EA: SAR flip + MA20 trend, confirmed by M15 MA20/MA50 trend; alerts to Telegram with an AI (Gemini) second opinion."
 #property strict
 
 input string InpBotToken       = ""; // Telegram Bot Token
@@ -20,6 +20,7 @@ int handleSAR_M5;
 int handleMACD_M5;
 int handleMACD_M15;
 int handleMA20_M15;
+int handleMA50_M15;
 int handleATR_M5;
 int handleStoch_M15;
 
@@ -53,13 +54,14 @@ int OnInit()
     handleMA20_M5  = iMA  (_Symbol, PERIOD_M5,  20, 0, MODE_SMA, PRICE_CLOSE);
     handleMACD_M5  = iMACD(_Symbol, PERIOD_M5,  12, 26, 9, PRICE_CLOSE);
     handleMA20_M15 = iMA  (_Symbol, PERIOD_M15, 20, 0, MODE_SMA, PRICE_CLOSE);
+    handleMA50_M15 = iMA  (_Symbol, PERIOD_M15, 50, 0, MODE_SMA, PRICE_CLOSE);
     handleMACD_M15 = iMACD(_Symbol, PERIOD_M15, 12, 26, 9, PRICE_CLOSE);
     handleATR_M5   = iATR (_Symbol, PERIOD_M5,  14);
     handleStoch_M15 = iStochastic(_Symbol, PERIOD_M15, 8, 3, 3, MODE_SMA, STO_LOWHIGH);
 
     if (handleMA20_M5  == INVALID_HANDLE || handleSAR_M5   == INVALID_HANDLE ||
        handleMACD_M5  == INVALID_HANDLE || handleMACD_M15 == INVALID_HANDLE ||
-       handleMA20_M15 == INVALID_HANDLE ||
+       handleMA20_M15 == INVALID_HANDLE || handleMA50_M15 == INVALID_HANDLE ||
        handleATR_M5   == INVALID_HANDLE || handleStoch_M15 == INVALID_HANDLE)
     {
         Print("Failed to create indicator handles!");
@@ -77,6 +79,7 @@ void OnDeinit(const int reason)
     IndicatorRelease(handleMACD_M15);
     IndicatorRelease(handleMA20_M5);
     IndicatorRelease(handleMA20_M15);
+    IndicatorRelease(handleMA50_M15);
     IndicatorRelease(handleATR_M5);
     IndicatorRelease(handleStoch_M15);
     SendTelegram("🛑 EA 已被停止。(第二版本 MT5)");
@@ -97,7 +100,7 @@ void OnTick()
     // ── computed on-demand inside GetMacdHistData(), called only when a  ──
     // ── signal actually fires. This removes 4x CopyBuffer(...,5,...)     ──
     // ── calls + array math from every single tick.                      ──
-    double ma20Buf[1], ma20_15Buf[1];
+    double ma20Buf[1], ma20_15Buf[1], ma50_15Buf[1];
     double sar1Buf[1], sar2Buf[1];
     double macdMainBuf[1], macdSigBuf[1];
     double macd15MainBuf[1], macd15SigBuf[1];
@@ -112,6 +115,7 @@ void OnTick()
     if (CopyBuffer(handleMACD_M15, 0, 0,  1, macd15MainBuf)  < 1) return;
     if (CopyBuffer(handleMACD_M15, 1, 0,  1, macd15SigBuf)   < 1) return;
     if (CopyBuffer(handleMA20_M15, 0, 0,  1, ma20_15Buf)     < 1) return;
+    if (CopyBuffer(handleMA50_M15, 0, 0,  1, ma50_15Buf)     < 1) return;
     if (CopyBuffer(handleATR_M5,   0, 0,  1, atrBuf)         < 1) return;
     if (CopyBuffer(handleStoch_M15, 0, 0, 1, stoch15MainBuf) < 1) return;
     if (CopyBuffer(handleStoch_M15, 1, 0, 1, stoch15SigBuf)  < 1) return;
@@ -124,6 +128,7 @@ void OnTick()
     double macd15Main = macd15MainBuf[0];
     double macd15Sig  = macd15SigBuf[0];
     double ma20_15    = ma20_15Buf[0];
+    double ma50_15    = ma50_15Buf[0];
     double atr        = atrBuf[0];
     double stoch15Main = stoch15MainBuf[0];
     double stoch15Sig  = stoch15SigBuf[0];
@@ -156,8 +161,23 @@ void OnTick()
 
     //bool m5Buy  = (price > ma20) && sarJustFlippedBullish && m15StochUp;
     //bool m5Sell = (price < ma20) && sarJustFlippedBearish && m15StochDown;
-    bool m5Buy  = (price > ma20) && sarJustFlippedBullish;
-    bool m5Sell = (price < ma20) && sarJustFlippedBearish;
+    // M15 trend filter: price beyond MA20 and MA20 beyond MA50 (so price is beyond MA50 too)
+    bool m15TrendUp   = (price > ma20_15) && (ma20_15 > ma50_15);
+    bool m15TrendDown = (price < ma20_15) && (ma20_15 < ma50_15);
+
+    bool m5BuyRaw  = (price > ma20) && sarJustFlippedBullish;
+    bool m5SellRaw = (price < ma20) && sarJustFlippedBearish;
+    bool m5Buy     = m5BuyRaw  && m15TrendUp;
+    bool m5Sell    = m5SellRaw && m15TrendDown;
+
+    // Log a filtered-out flip once per candle (not every tick)
+    static datetime lastFilterLogCandle = 0;
+    if (((m5BuyRaw && !m15TrendUp) || (m5SellRaw && !m15TrendDown)) && lastFilterLogCandle != currentCandle)
+    {
+        Print(m5BuyRaw ? "BUY" : "SELL", " filtered by M15 MA20/MA50: price=", DoubleToString(price, 2),
+              " ma20_15=", DoubleToString(ma20_15, 2), " ma50_15=", DoubleToString(ma50_15, 2));
+        lastFilterLogCandle = currentCandle;
+    }
 
     // BUGFIX #2: only clear lastSignalType once we've moved to a new candle.
     // Previously this reset on every tick where m5Buy/m5Sell happened to be
@@ -205,7 +225,7 @@ void OnTick()
                 "BUY", price, slBuy, tpBuy, pipsToBuyTP,
                 spread, atr, GetSessionInfoEN(),
                 ma20, sar1, macdMain, macdSig, hist.m5Hist,  hist.m5HistDir,  hist.m5Hist5,
-                ma20_15, macd15Main, macd15Sig, hist.m15Hist, hist.m15HistDir, hist.m15Hist5,
+                ma20_15, ma50_15, macd15Main, macd15Sig, hist.m15Hist, hist.m15HistDir, hist.m15Hist5,
                 stoch15Main, stoch15Sig,
                 highest, lowest, ctx
             );
@@ -241,7 +261,7 @@ void OnTick()
                 "SELL", price, slSell, tpSell, pipsToSellTP,
                 spread, atr, GetSessionInfoEN(),
                 ma20, sar1, macdMain, macdSig, hist.m5Hist,  hist.m5HistDir,  hist.m5Hist5,
-                ma20_15, macd15Main, macd15Sig, hist.m15Hist, hist.m15HistDir, hist.m15Hist5,
+                ma20_15, ma50_15, macd15Main, macd15Sig, hist.m15Hist, hist.m15HistDir, hist.m15Hist5,
                 stoch15Main, stoch15Sig,
                 highest, lowest, ctx
             );
@@ -322,6 +342,7 @@ string BuildSignalMessage(
                + "M5-MACD     :"  + m5Mark                                     + nl
                + "M15-Stoch   :" + m15StochMark                              + nl
                + "M15-MACD   :"   + m15Mark                                    + nl
+               + "M15-MA20/50:"   + chkY                                       + nl
                + "Market           :" + sidewayLabel                          + nl
                + "─────Risk TP:SL 1:1─────"                                    + nl
                + slLine + DoubleToString(sl, 2) + " (" + DoubleToString(pips, 1) + " pips）" + nl
@@ -417,7 +438,7 @@ bool SendToExtForAI(
     double spread,  double atr,     string session,
     double m5ma20,  double m5sar,   double m5macdMain,  double m5macdSig,
     double m5macdHist,  double m5macdHistDir,  double &m5Hist5[],
-    double m15ma20, double m15macdMain, double m15macdSig,
+    double m15ma20, double m15ma50, double m15macdMain, double m15macdSig,
     double m15macdHist, double m15macdHistDir, double &m15Hist5[],
     double m15stochMain, double m15stochSig,
     double nearHigh, double nearLow,
@@ -483,6 +504,7 @@ bool SendToExtForAI(
         + "},"
         + "\"m15\":{"
         +   "\"ma20\":"           + DoubleToString(m15ma20,     2)    + ","
+        +   "\"ma50\":"           + DoubleToString(m15ma50,     2)    + ","
         +   "\"macd_main\":"      + DoubleToString(m15macdMain, 6)    + ","
         +   "\"macd_sig\":"       + DoubleToString(m15macdSig,  6)    + ","
         +   "\"macd_bull\":"      + (m15macdMain > m15macdSig ? "true" : "false") + ","
